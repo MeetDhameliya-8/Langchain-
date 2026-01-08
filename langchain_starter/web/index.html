@@ -1,0 +1,178 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Sportshot</title>
+    <style>
+      body { font-family: Arial; max-width: 760px; margin: 40px auto; padding: 0 12px; }
+      #log { border: 1px solid #ddd; padding: 12px; height: 460px; overflow: auto; border-radius: 8px; }
+      .me, .ai { margin: 10px 0; white-space: pre-wrap; line-height: 1.35; }
+      .me { font-weight: 600; }
+      .row { margin-top: 12px; display: flex; gap: 8px; align-items: center; }
+      input { flex: 1; padding: 10px; border: 1px solid #ddd; border-radius: 8px; }
+      button { padding: 10px 12px; border: 1px solid #ddd; border-radius: 8px; background: #fafafa; cursor: pointer; }
+      button:hover { background: #f2f2f2; }
+      button:disabled { opacity: 0.6; cursor: not-allowed; }
+      .hint { color: #666; font-size: 12px; margin-top: 10px; }
+      img.generated { display: block; max-width: 100%; margin-top: 10px; border: 1px solid #ddd; border-radius: 8px; }
+      .small { color: #666; font-size: 12px; margin-top: 6px; }
+    </style>
+  </head>
+
+  <body>
+    <h2>Sportshot Coach</h2>
+    <div id="log"></div>
+
+    <div class="row">
+      <input id="msg" placeholder="Ask about any sport (e.g., 'football stamina plan')" autocomplete="off" />
+      <button id="sendBtn" type="button">Send</button>
+      <button id="imgBtn" type="button">Generate Image</button>
+    </div>
+
+    <div class="hint">
+      Tip: Press <b>Enter</b> to send. Use <b>Generate Image</b> when you want a visual (form, drills, technique).
+    </div>
+
+    <script>
+      const log = document.getElementById("log");
+      const msg = document.getElementById("msg");
+      const sendBtn = document.getElementById("sendBtn");
+      const imgBtn = document.getElementById("imgBtn");
+
+      function add(role, text) {
+        const div = document.createElement("div");
+        div.className = role;
+        div.textContent = (role === "me" ? "You: " : "Coach: ") + text;
+        log.appendChild(div);
+        log.scrollTop = log.scrollHeight;
+        return div;
+      }
+
+      function addImage(src) {
+        const img = document.createElement("img");
+        img.className = "generated";
+        img.src = src;
+        img.alt = "Generated coaching illustration";
+        log.appendChild(img);
+        log.scrollTop = log.scrollHeight;
+      }
+
+      function setBusy(isBusy) {
+        sendBtn.disabled = isBusy;
+        imgBtn.disabled = isBusy;
+        msg.disabled = isBusy;
+      }
+
+      async function postJSON(url, payload, timeoutMs = 30000) {
+        const controller = new AbortController();
+        const t = setTimeout(() => controller.abort(), timeoutMs);
+
+        try {
+          const res = await fetch(url, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+            signal: controller.signal
+          });
+          return res;
+        } finally {
+          clearTimeout(t);
+        }
+      }
+
+      async function send() {
+        const text = msg.value.trim();
+        if (!text) return;
+
+        add("me", text);
+        msg.value = "";
+        setBusy(true);
+
+        try {
+          const res = await postJSON("/chat", { message: text }, 30000);
+
+          if (!res.ok) {
+            const errText = await res.text();
+            add("ai", "Error: " + errText);
+            return;
+          }
+
+          const data = await res.json();
+          add("ai", data.reply ?? "(no reply)");
+        } catch (e) {
+          const m = (e && e.name === "AbortError") ? "Request timed out." : (e?.message || String(e));
+          add("ai", "Network error: " + m);
+        } finally {
+          setBusy(false);
+          msg.focus();
+        }
+      }
+
+      async function generateImage() {
+        const text = msg.value.trim();
+        if (!text) return;
+
+        add("me", "[Image request] " + text);
+        msg.value = "";
+        setBusy(true);
+
+        // Optional: show status message while waiting
+        const status = add("ai", "Generating image...");
+
+        try {
+          const res = await postJSON("/image", { query: text }, 60000);
+
+          if (!res.ok) {
+            const errText = await res.text();
+            status.textContent = "Coach: Error: " + errText;
+            return;
+          }
+
+          const data = await res.json();
+
+          // Show prompt (useful for debugging/quality)
+          status.textContent = "Coach: IMAGE PROMPT:\n" + (data.image_prompt ?? "(no prompt)");
+
+          // 1) If backend returns base64 PNG
+          if (data.image_base64) {
+            addImage("data:image/png;base64," + data.image_base64);
+          }
+          // 2) If backend returns a URL instead
+          else if (data.image_url) {
+            addImage(data.image_url);
+          }
+          // 3) If backend only returns the prompt
+          else {
+            const warn = document.createElement("div");
+            warn.className = "small";
+            warn.textContent = "No image returned. Your backend must return image_base64 or image_url.";
+            log.appendChild(warn);
+            log.scrollTop = log.scrollHeight;
+          }
+
+        } catch (e) {
+          const m = (e && e.name === "AbortError") ? "Request timed out." : (e?.message || String(e));
+          status.textContent = "Coach: Network error: " + m;
+        } finally {
+          setBusy(false);
+          msg.focus();
+        }
+      }
+
+      // Wire buttons
+      sendBtn.addEventListener("click", send);
+      imgBtn.addEventListener("click", generateImage);
+
+      // Enter-to-send (prevents repeat spam)
+      msg.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !e.shiftKey) {
+          e.preventDefault();
+          if (sendBtn.disabled) return;
+          if (e.repeat) return;
+          send();
+        }
+      });
+    </script>
+  </body>
+</html>
